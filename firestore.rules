@@ -1,0 +1,328 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Boot-time connection check
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidSourceUrls(urls) {
+      return urls is list
+        && urls.size() <= 10
+        && (urls.size() == 0 || (urls[0] is string && urls[0].size() <= 500));
+    }
+
+    function isValidEmbedding(arr) {
+      return arr is list
+        && arr.size() >= 1
+        && arr.size() <= 3072
+        && arr[0] is number;
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'wakeWord', 'voiceEngine', 'voiceName',
+        'autoSpeak', 'autoMemory', 'agentUrl', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'wakeWord', 'voiceEngine', 'voiceName',
+        'autoSpeak', 'autoMemory', 'agentUrl', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == userId
+      && data.uid == request.auth.uid
+      && isString(data.displayName, 1, 120)
+      && isString(data.wakeWord, 2, 40)
+      && data.voiceEngine in ['web', 'gemini']
+      && isString(data.voiceName, 1, 32)
+      && data.autoSpeak is bool
+      && data.autoMemory is bool
+      && isString(data.agentUrl, 0, 200)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['ownerId', 'title', 'createdAt', 'updatedAt'])
+      && isValidId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && isString(data.title, 1, 160)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'role', 'content', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'role', 'content', 'sourceUrls', 'createdAt'])
+      && isValidId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && data.role in ['user', 'assistant']
+      && isString(data.content, 1, 32000)
+      && (!('sourceUrls' in data) || isValidSourceUrls(data.sourceUrls))
+      && data.createdAt is timestamp;
+    }
+
+    function isValidMemoryItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'content', 'category', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['ownerId', 'title', 'content', 'category', 'createdAt', 'updatedAt'])
+      && isValidId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && isString(data.title, 1, 120)
+      && isString(data.content, 1, 4000)
+      && data.category in ['preference', 'conversation', 'note', 'project', 'command']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTaskItem(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'title', 'notes', 'category', 'priority',
+        'dueAt', 'completed', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'title', 'notes', 'category', 'priority',
+        'dueAt', 'completed', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && isString(data.title, 1, 160)
+      && isString(data.notes, 0, 1000)
+      && data.category in ['task', 'reminder', 'schedule']
+      && data.priority in ['low', 'medium', 'high']
+      && isString(data.dueAt, 0, 64)
+      && data.completed is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidKnowledgeDocument(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'fileType', 'sizeBytes', 'chunkCount', 'summary', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'name', 'fileType', 'sizeBytes', 'chunkCount', 'summary', 'createdAt'])
+      && isValidId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && isString(data.name, 1, 200)
+      && data.fileType in ['pdf', 'txt']
+      && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 52428800
+      && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 500
+      && isString(data.summary, 0, 8000)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidDocumentChunk(data, userId, documentId) {
+      return data.keys().hasAll([
+        'ownerId', 'documentId', 'documentName', 'chunkIndex',
+        'pageNumber', 'text', 'embedding', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'documentId', 'documentName', 'chunkIndex',
+        'pageNumber', 'text', 'embedding', 'createdAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && isValidId(data.documentId)
+      && data.documentId == documentId
+      && isString(data.documentName, 1, 200)
+      && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 500
+      && data.pageNumber is number && data.pageNumber >= 1 && data.pageNumber <= 5000
+      && isString(data.text, 1, 4000)
+      && isValidEmbedding(data.embedding)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAutomationLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'prompt', 'action', 'risk', 'status', 'detail', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'prompt', 'action', 'risk', 'status', 'detail', 'createdAt'])
+      && isValidId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && isString(data.prompt, 1, 400)
+      && isString(data.action, 1, 80)
+      && data.risk in ['safe', 'sensitive']
+      && data.status in ['executed', 'cancelled', 'preview', 'failed']
+      && isString(data.detail, 0, 500)
+      && data.createdAt is timestamp;
+    }
+
+    // User Profiles (strictly owner-scoped, no directory listing)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'wakeWord', 'voiceEngine', 'voiceName',
+          'autoSpeak', 'autoMemory', 'agentUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      // Conversations
+      match /conversations/{conversationId} {
+        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(conversationId)
+          && isVerifiedOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(conversationId)
+          && isVerifiedOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId);
+
+        // Chat Messages (Master Gate checks parent conversation ownership)
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
+            && isVerifiedOwner(userId)
+            && isValidChatMessage(incoming(), userId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isVerifiedOwner(userId);
+        }
+      }
+
+      // Long-Term Memories
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(memoryId)
+          && isVerifiedOwner(userId)
+          && isValidMemoryItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(memoryId)
+          && isVerifiedOwner(userId)
+          && isValidMemoryItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId);
+      }
+
+      // Tasks & Reminders
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(taskId)
+          && isVerifiedOwner(userId)
+          && isValidTaskItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(taskId)
+          && isVerifiedOwner(userId)
+          && isValidTaskItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'notes', 'category', 'priority', 'dueAt', 'completed', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) && isValidId(taskId) && isVerifiedOwner(userId);
+      }
+
+      // Knowledge Documents (PDF / TXT)
+      match /documents/{documentId} {
+        allow get: if isValidId(userId) && isValidId(documentId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(documentId)
+          && isVerifiedOwner(userId)
+          && isValidKnowledgeDocument(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(documentId) && isVerifiedOwner(userId);
+
+        // Document Chunks (Master Gate checks parent document exists)
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(documentId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(documentId) && isValidId(chunkId)
+            && isVerifiedOwner(userId)
+            && isValidDocumentChunk(incoming(), userId, documentId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/documents/$(documentId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(documentId) && isValidId(chunkId) && isVerifiedOwner(userId);
+        }
+      }
+
+      // Automation Audit Logs
+      match /automationLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(logId)
+          && isVerifiedOwner(userId)
+          && isValidAutomationLog(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

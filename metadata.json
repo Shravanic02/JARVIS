@@ -1,0 +1,6 @@
+{
+  "name": "JARVISX",
+  "description": "JARVISX — Personal AI assistant with voice wake-word, live web search, PDF RAG intelligence, webcam computer vision, cloud memory, task planning, and Windows desktop automation.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
